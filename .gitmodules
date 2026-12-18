@@ -1,0 +1,9 @@
+[submodule "sy-linux"]
+	path = sy-linux
+	url = ./sy-linux
+[submodule "sy-server"]
+	path = sy-server
+	url = ./sy-server
+[submodule "sy-android"]
+	path = sy-android
+	url = ./sy-android
