@@ -5,9 +5,10 @@
 
 pub mod crypto;
 pub mod frame;
+pub mod totp;
 
 pub use crypto::{Keys, StreamDecryptor, StreamEncryptor, CHUNK_SIZE};
-pub use frame::{ClipMeta, Frame, Representation, PROTOCOL_VERSION};
+pub use frame::{ClipMeta, Frame, Representation, PROTOCOL_VERSION, validate_username};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

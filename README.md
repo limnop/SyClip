@@ -1,4 +1,4 @@
-# SyncClipboard-RE (sy)
+# SyClip (sy)
 
 低占用、原生 Wayland、端到端加密的剪贴板同步。
 

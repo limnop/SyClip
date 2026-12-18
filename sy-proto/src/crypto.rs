@@ -79,6 +79,36 @@ pub fn auth_verify(auth_key: &[u8; 32], server_nonce: &[u8; 32], device_id: &[u8
     mac.verify_slice(resp).is_ok()
 }
 
+/// v2 per-device token login MAC: HMAC-SHA256(device_token, "sy-re v2 login" || server_nonce || device_id || username).
+pub fn auth_response_v2(
+    device_token: &[u8; 32],
+    server_nonce: &[u8; 32],
+    device_id: &[u8; 16],
+    username: &str,
+) -> [u8; 32] {
+    let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(device_token).expect("hmac key");
+    mac.update(b"sy-re v2 login");
+    mac.update(server_nonce);
+    mac.update(device_id);
+    mac.update(username.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+pub fn auth_verify_v2(
+    device_token: &[u8; 32],
+    server_nonce: &[u8; 32],
+    device_id: &[u8; 16],
+    username: &str,
+    resp: &[u8; 32],
+) -> bool {
+    let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(device_token).expect("hmac key");
+    mac.update(b"sy-re v2 login");
+    mac.update(server_nonce);
+    mac.update(device_id);
+    mac.update(username.as_bytes());
+    mac.verify_slice(resp).is_ok()
+}
+
 fn nonce(prefix: &[u8; PREFIX_SIZE], counter: u32, last: bool) -> [u8; 24] {
     let mut n = [0u8; 24];
     n[..PREFIX_SIZE].copy_from_slice(prefix);
