@@ -62,6 +62,11 @@ pub enum Frame {
     /// 13
     Pong,
     ClipDecision { id: [u8; 16], receive: bool },
+    /// 15. Dedicated connection after Challenge. 0 query, 1 schedule, 2 cancel.
+    /// Proof is a device MAC over "circle/{action}/{username}" or six TOTP digits.
+    CircleControl { username: String, action: u8, proof: String, confirmation: String },
+    /// 16. Server time remaining, zero when no deletion is pending.
+    CircleStatus { remaining: u64 },
 }
 
 impl Frame {
@@ -120,6 +125,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn circle_android_wire() {
+        let request = Frame::CircleControl {
+            username: "a".into(), action: 1, proof: "123456".into(), confirmation: "a".into()
+        };
+        assert_eq!(request.encode().unwrap(), b"\x0f\x01a\x01\x06123456\x01a");
+        assert_eq!(Frame::CircleStatus { remaining: 900 }.encode().unwrap(), [16, 132, 7]);
+    }
+
+    #[test]
     fn frame_roundtrip() {
         let frames = [
             Frame::Hello { version: PROTOCOL_VERSION, device_id: [1; 16] },
@@ -142,6 +156,8 @@ mod tests {
             Frame::Ping,
             Frame::Pong,
             Frame::ClipDecision { id: [4;16], receive: false },
+            Frame::CircleControl { username: "alice".into(), action: 1, proof: "123456".into(), confirmation: "alice".into() },
+            Frame::CircleStatus { remaining: 900 },
         ];
         for f in frames {
             assert_eq!(Frame::decode(&f.encode().unwrap()).unwrap(), f);
