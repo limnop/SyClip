@@ -7,3 +7,6 @@
 [submodule "sy-android"]
 	path = sy-android
 	url = ./sy-android
+[submodule "sy-windows"]
+	path = sy-windows
+	url = ./sy-windows
