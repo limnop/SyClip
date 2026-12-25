@@ -15,10 +15,10 @@ pub const PROTOCOL_VERSION: u16 = 3;
 pub fn validate_username(raw: &str) -> Result<String, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 32 {
-        return Err("用户名长度需在 1~32 个字符之间");
+        return Err("圈子名长度需在 1~32 个字符之间");
     }
     if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
-        return Err("用户名仅支持字母、数字、下划线、连字符和点");
+        return Err("圈子名仅支持字母、数字、下划线、连字符和点");
     }
     Ok(trimmed.to_ascii_lowercase())
 }
