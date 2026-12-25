@@ -84,6 +84,8 @@ pub enum Frame {
     DirectStart { id: [u8; 16], from: [u8; 16], target: [u8; 16], prefix: [u8; PREFIX_SIZE] },
     /// 24. S->C: targeted transfer could not be delivered (e.g. target offline).
     DirectReject { id: [u8; 16], reason: String },
+    /// 25. C->S: remove another device from the caller's circle and disconnect it.
+    KickDevice { target: [u8; 16] },
 }
 
 /// One registered device in a circle (static metadata, no online state).
@@ -234,6 +236,7 @@ mod tests {
             Frame::ProbeNotice { requester: [9; 16], requester_name: "Pixel-9".into() },
             Frame::DirectStart { id: [4; 16], from: [5; 16], target: [6; 16], prefix: [7; 19] },
             Frame::DirectReject { id: [4; 16], reason: "目标设备未连接".into() },
+            Frame::KickDevice { target: [8; 16] },
         ];
         for f in frames {
             assert_eq!(Frame::decode(&f.encode().unwrap()).unwrap(), f);
