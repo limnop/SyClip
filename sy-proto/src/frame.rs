@@ -67,6 +67,44 @@ pub enum Frame {
     CircleControl { username: String, action: u8, proof: String, confirmation: String },
     /// 16. Server time remaining, zero when no deletion is pending.
     CircleStatus { remaining: u64 },
+    /// 17. C->S after login: declare device type/os (also marks the peer probe-capable).
+    DeviceInfo { device_type: String, os: String },
+    /// 18. C->S: request the roster of devices registered in my circle.
+    DeviceListReq,
+    /// 19. S->C: roster of devices in the requester's circle.
+    DeviceListResp { devices: Vec<DeviceEntry> },
+    /// 20. C->S: one-shot liveness probe. None = all other devices in the circle.
+    ProbeReq { target: Option<[u8; 16]> },
+    /// 21. S->C: probe outcome, sent only to the requester.
+    ProbeResult { results: Vec<ProbeEntry> },
+    /// 22. S->C: tell a target it is being probed (only probe-capable peers).
+    ProbeNotice { requester: [u8; 16], requester_name: String },
+    /// 23. C->S: start a targeted (single-device) file transfer that bypasses the
+    /// receiver's auto-download size limit. Payload uses ClipChunk/ClipAbort.
+    DirectStart { id: [u8; 16], from: [u8; 16], target: [u8; 16], prefix: [u8; PREFIX_SIZE] },
+    /// 24. S->C: targeted transfer could not be delivered (e.g. target offline).
+    DirectReject { id: [u8; 16], reason: String },
+}
+
+/// One registered device in a circle (static metadata, no online state).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceEntry {
+    pub device_id: [u8; 16],
+    pub name: String,
+    /// "phone" / "computer" / "" (unknown).
+    pub device_type: String,
+    /// e.g. "Android 16", "Arch Linux", "Windows 11"; "" when unknown.
+    pub os: String,
+    pub joined_unix: u64,
+}
+
+/// Outcome of probing one device. `unix_ms` is when the response was observed
+/// (or the request time when there was no response).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeEntry {
+    pub device_id: [u8; 16],
+    pub responded: bool,
+    pub unix_ms: u64,
 }
 
 impl Frame {
@@ -134,6 +172,32 @@ mod tests {
     }
 
     #[test]
+    fn probe_wire_format() {
+        // Option is a single 0/1 byte; Vec is a varint length prefix.
+        assert_eq!(Frame::ProbeReq { target: None }.encode().unwrap(), [20, 0]);
+        let mut some = vec![20, 1];
+        some.extend([8u8; 16]);
+        assert_eq!(Frame::ProbeReq { target: Some([8; 16]) }.encode().unwrap(), some);
+        assert_eq!(Frame::DeviceListReq.encode().unwrap(), [18]);
+        assert_eq!(Frame::DeviceInfo { device_type: "computer".into(), os: "Arch".into() }.encode().unwrap(),
+            [17, 8, b'c', b'o', b'm', b'p', b'u', b't', b'e', b'r', 4, b'A', b'r', b'c', b'h']);
+        let resp = Frame::DeviceListResp { devices: vec![DeviceEntry {
+            device_id: [1; 16], name: "a".into(), device_type: "computer".into(), os: "Arch".into(), joined_unix: 300,
+        }] };
+        let mut want = vec![19, 1];
+        want.extend([1u8; 16]);
+        want.extend([1, b'a', 8, b'c', b'o', b'm', b'p', b'u', b't', b'e', b'r', 4, b'A', b'r', b'c', b'h']);
+        want.extend(postcard::to_allocvec(&300u64).unwrap());
+        assert_eq!(resp.encode().unwrap(), want);
+        let res = Frame::ProbeResult { results: vec![ProbeEntry { device_id: [1; 16], responded: true, unix_ms: 300 }] };
+        let mut want = vec![21, 1];
+        want.extend([1u8; 16]);
+        want.push(1);
+        want.extend(postcard::to_allocvec(&300u64).unwrap());
+        assert_eq!(res.encode().unwrap(), want);
+    }
+
+    #[test]
     fn frame_roundtrip() {
         let frames = [
             Frame::Hello { version: PROTOCOL_VERSION, device_id: [1; 16] },
@@ -158,6 +222,18 @@ mod tests {
             Frame::ClipDecision { id: [4;16], receive: false },
             Frame::CircleControl { username: "alice".into(), action: 1, proof: "123456".into(), confirmation: "alice".into() },
             Frame::CircleStatus { remaining: 900 },
+            Frame::DeviceInfo { device_type: "computer".into(), os: "Arch Linux".into() },
+            Frame::DeviceListReq,
+            Frame::DeviceListResp { devices: vec![DeviceEntry {
+                device_id: [8; 16], name: "arch".into(), device_type: "computer".into(),
+                os: "Arch Linux".into(), joined_unix: 1_766_000_000,
+            }] },
+            Frame::ProbeReq { target: None },
+            Frame::ProbeReq { target: Some([8; 16]) },
+            Frame::ProbeResult { results: vec![ProbeEntry { device_id: [8; 16], responded: true, unix_ms: 1_766_000_000_000 }] },
+            Frame::ProbeNotice { requester: [9; 16], requester_name: "Pixel-9".into() },
+            Frame::DirectStart { id: [4; 16], from: [5; 16], target: [6; 16], prefix: [7; 19] },
+            Frame::DirectReject { id: [4; 16], reason: "目标设备未连接".into() },
         ];
         for f in frames {
             assert_eq!(Frame::decode(&f.encode().unwrap()).unwrap(), f);
