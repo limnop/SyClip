@@ -1,12 +1,12 @@
 [submodule "sy-linux"]
 	path = sy-linux
-	url = ./sy-linux
+	url = ../sy-linux.git
 [submodule "sy-server"]
 	path = sy-server
-	url = ./sy-server
+	url = ../sy-server.git
 [submodule "sy-android"]
 	path = sy-android
-	url = ./sy-android
+	url = ../sy-android.git
 [submodule "sy-windows"]
 	path = sy-windows
-	url = ./sy-windows
+	url = ../sy-windows.git
