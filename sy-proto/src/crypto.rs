@@ -117,6 +117,40 @@ pub fn auth_verify_v2(
     mac.verify_slice(resp).is_ok()
 }
 
+/// Stateless auxiliary relay ticket: HMAC-SHA256(cluster_secret,
+/// "sy-re v3 relay ticket" || expires_unix_be || device_id || username).
+pub fn relay_ticket_sign(
+    cluster_secret: &[u8; 32],
+    username: &str,
+    device_id: &[u8; 16],
+    expires_unix: u64,
+) -> [u8; 32] {
+    let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(cluster_secret).expect("hmac key");
+    mac.update(b"sy-re v3 relay ticket");
+    mac.update(&expires_unix.to_be_bytes());
+    mac.update(device_id);
+    mac.update(username.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+pub fn relay_ticket_verify(
+    cluster_secret: &[u8; 32],
+    username: &str,
+    device_id: &[u8; 16],
+    expires_unix: u64,
+    ticket: &[u8],
+) -> bool {
+    if ticket.len() != 32 {
+        return false;
+    }
+    let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(cluster_secret).expect("hmac key");
+    mac.update(b"sy-re v3 relay ticket");
+    mac.update(&expires_unix.to_be_bytes());
+    mac.update(device_id);
+    mac.update(username.as_bytes());
+    mac.verify_slice(ticket).is_ok()
+}
+
 fn nonce(prefix: &[u8; PREFIX_SIZE], counter: u32, last: bool) -> [u8; 24] {
     let mut n = [0u8; 24];
     n[..PREFIX_SIZE].copy_from_slice(prefix);
@@ -143,20 +177,26 @@ impl StreamEncryptor {
 
     /// Encrypt one chunk (<= CHUNK_SIZE). `last` must be true for the final chunk.
     pub fn seal(&mut self, chunk: &[u8], last: bool) -> Result<Vec<u8>> {
+        self.seal_indexed(chunk, last).map(|(_, ct)| ct)
+    }
+
+    /// Encrypt one chunk and return its 0-based sequence number together with ciphertext.
+    pub fn seal_indexed(&mut self, chunk: &[u8], last: bool) -> Result<(u32, Vec<u8>)> {
         if self.done {
             return Err(Error::StreamFinished);
         }
         if chunk.len() > CHUNK_SIZE {
             return Err(Error::ChunkTooLarge);
         }
-        let n = nonce(&self.prefix, self.counter, last);
+        let seq = self.counter;
+        let n = nonce(&self.prefix, seq, last);
         let out = self
             .cipher
             .encrypt((&n).into(), Payload { msg: chunk, aad: &self.aad })
             .map_err(|_| Error::Decrypt)?;
         self.counter = self.counter.checked_add(1).ok_or(Error::StreamExhausted)?;
         self.done = last;
-        Ok(out)
+        Ok((seq, out))
     }
 }
 
@@ -178,17 +218,21 @@ impl StreamDecryptor {
         if self.done {
             return Err(Error::StreamFinished);
         }
-        if chunk.len() > CHUNK_SIZE + TAG_SIZE {
-            return Err(Error::ChunkTooLarge);
-        }
-        let n = nonce(&self.prefix, self.counter, last);
-        let out = self
-            .cipher
-            .decrypt((&n).into(), Payload { msg: chunk, aad: &self.aad })
-            .map_err(|_| Error::Decrypt)?;
+        let out = self.open_at(self.counter, chunk, last)?;
         self.counter = self.counter.checked_add(1).ok_or(Error::StreamExhausted)?;
         self.done = last;
         Ok(out)
+    }
+
+    /// Statelessly decrypt a chunk at an arbitrary 0-based sequence index.
+    pub fn open_at(&self, seq: u32, chunk: &[u8], last: bool) -> Result<Vec<u8>> {
+        if chunk.len() > CHUNK_SIZE + TAG_SIZE {
+            return Err(Error::ChunkTooLarge);
+        }
+        let n = nonce(&self.prefix, seq, last);
+        self.cipher
+            .decrypt((&n).into(), Payload { msg: chunk, aad: &self.aad })
+            .map_err(|_| Error::Decrypt)
     }
 
     /// True once the authenticated final chunk was seen (guards truncation).
@@ -271,5 +315,49 @@ mod tests {
         assert!(StreamDecryptor::new(&k.enc_key, b"id1", p).unwrap().open(&bad, false).is_err());
         // wrong key
         assert!(StreamDecryptor::new(&fast_keys(b"x").enc_key, b"id1", p).unwrap().open(&ct[0], false).is_err());
+    }
+
+    #[test]
+    fn stream_out_of_order_open_at() {
+        let k = fast_keys(b"pw");
+        let data: Vec<u8> = (0..(CHUNK_SIZE * 3 + 99)).map(|i| (i % 251) as u8).collect();
+        let (mut enc, prefix) = StreamEncryptor::new(&k.enc_key, b"ooo-item").unwrap();
+        let chunks: Vec<&[u8]> = data.chunks(CHUNK_SIZE).collect();
+        let n = chunks.len();
+        let mut sealed = Vec::new();
+        for (i, c) in chunks.iter().enumerate() {
+            let (seq, ct) = enc.seal_indexed(c, i + 1 == n).unwrap();
+            assert_eq!(seq, i as u32);
+            sealed.push((seq, i + 1 == n, ct));
+        }
+
+        let dec = StreamDecryptor::new(&k.enc_key, b"ooo-item", prefix).unwrap();
+        // Decrypt in reverse order and verify exact plaintext.
+        let mut restored = vec![0u8; data.len()];
+        for &(seq, last, ref ct) in sealed.iter().rev() {
+            let pt = dec.open_at(seq, ct, last).unwrap();
+            let off = (seq as usize) * CHUNK_SIZE;
+            restored[off..off + pt.len()].copy_from_slice(&pt);
+        }
+        assert_eq!(restored, data);
+
+        // Wrong seq or wrong last flag must fail.
+        assert!(dec.open_at(1, &sealed[0].2, false).is_err());
+        assert!(dec.open_at(0, &sealed[0].2, true).is_err());
+        assert!(dec.open_at((n - 1) as u32, &sealed[n - 1].2, false).is_err());
+    }
+
+    #[test]
+    fn relay_ticket_roundtrip() {
+        let secret = [0x5Au8; 32];
+        let dev = [0x11u8; 16];
+        let exp = 1_800_000_000u64;
+        let t = relay_ticket_sign(&secret, "alice", &dev, exp);
+        assert!(relay_ticket_verify(&secret, "alice", &dev, exp, &t));
+        assert!(!relay_ticket_verify(&secret, "bob", &dev, exp, &t));
+        assert!(!relay_ticket_verify(&secret, "alice", &[0x22; 16], exp, &t));
+        assert!(!relay_ticket_verify(&secret, "alice", &dev, exp + 1, &t));
+        assert!(!relay_ticket_verify(&[0x5Bu8; 32], "alice", &dev, exp, &t));
+        assert!(!relay_ticket_verify(&secret, "alice", &dev, exp, &t[..31]));
     }
 }

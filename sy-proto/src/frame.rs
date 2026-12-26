@@ -86,6 +86,27 @@ pub enum Frame {
     DirectReject { id: [u8; 16], reason: String },
     /// 25. C->S: remove another device from the caller's circle and disconnect it.
     KickDevice { target: [u8; 16] },
+    /// 26. S->C (core): advertise auxiliary data relays and a short-lived relay ticket.
+    ClusterRelays { relays: Vec<RelayEndpoint>, ticket: Vec<u8>, expires_unix: u64 },
+    /// 27. C->S (auxiliary relay): authenticate using a core-signed ticket after Challenge.
+    RelayLogin { username: String, device_id: [u8; 16], ticket: Vec<u8>, expires_unix: u64 },
+    /// 28. C<->S: indexed chunk for out-of-order multi-path transfer.
+    ClipChunkSeq { id: [u8; 16], seq: u32, last: bool, data: Vec<u8> },
+    /// 29. C->S (auxiliary relay): declare broadcast (None) or targeted routing for an item id.
+    RelayRoute { id: [u8; 16], target: Option<[u8; 16]> },
+    /// 30. C->S (core): request auxiliary relay endpoints and a fresh relay ticket.
+    ClusterRelaysReq,
+    /// 31. C<->S (core): real-time transfer data-flow completion notice.
+    /// stage = 0: sender finished pushing all chunks to server (`peer` = sender device_id).
+    /// stage = 1: receiver finished receiving all chunks from server (`peer` = receiver device_id).
+    TransferDone { id: [u8; 16], peer: [u8; 16], stage: u8 },
+}
+
+/// Auxiliary relay endpoint advertised by the core server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayEndpoint {
+    pub addr: String,
+    pub fingerprint: String,
 }
 
 /// One registered device in a circle (static metadata, no online state).
@@ -237,6 +258,23 @@ mod tests {
             Frame::DirectStart { id: [4; 16], from: [5; 16], target: [6; 16], prefix: [7; 19] },
             Frame::DirectReject { id: [4; 16], reason: "目标设备未连接".into() },
             Frame::KickDevice { target: [8; 16] },
+            Frame::ClusterRelays {
+                relays: vec![RelayEndpoint { addr: "sy.limnop.com:7788".into(), fingerprint: "abcd".into() }],
+                ticket: vec![0xAA; 32],
+                expires_unix: 1_800_000_000,
+            },
+            Frame::RelayLogin {
+                username: "alice".into(),
+                device_id: [9; 16],
+                ticket: vec![0xBB; 32],
+                expires_unix: 1_800_000_000,
+            },
+            Frame::ClipChunkSeq { id: [4; 16], seq: 7, last: false, data: vec![1, 2, 3, 4] },
+            Frame::RelayRoute { id: [4; 16], target: None },
+            Frame::RelayRoute { id: [4; 16], target: Some([6; 16]) },
+            Frame::ClusterRelaysReq,
+            Frame::TransferDone { id: [4; 16], peer: [8; 16], stage: 0 },
+            Frame::TransferDone { id: [4; 16], peer: [9; 16], stage: 1 },
         ];
         for f in frames {
             assert_eq!(Frame::decode(&f.encode().unwrap()).unwrap(), f);
@@ -247,5 +285,29 @@ mod tests {
             source: "linux".into(), digest: "abc".into(), primary_digest: String::new(),
         };
         assert_eq!(ClipMeta::decode(&m.encode().unwrap()).unwrap(), m);
+    }
+
+    #[test]
+    fn federated_wire_format() {
+        assert_eq!(Frame::ClusterRelaysReq.encode().unwrap(), [30]);
+        let mut route_none = vec![29];
+        route_none.extend([4u8; 16]);
+        route_none.push(0);
+        assert_eq!(Frame::RelayRoute { id: [4; 16], target: None }.encode().unwrap(), route_none);
+        let mut route_some = vec![29];
+        route_some.extend([4u8; 16]);
+        route_some.push(1);
+        route_some.extend([6u8; 16]);
+        assert_eq!(Frame::RelayRoute { id: [4; 16], target: Some([6; 16]) }.encode().unwrap(), route_some);
+        let mut chunk = vec![28];
+        chunk.extend([4u8; 16]);
+        chunk.push(5); // seq = 5
+        chunk.push(1); // last = true
+        chunk.push(2); // data len = 2
+        chunk.extend([0x10, 0x20]);
+        assert_eq!(
+            Frame::ClipChunkSeq { id: [4; 16], seq: 5, last: true, data: vec![0x10, 0x20] }.encode().unwrap(),
+            chunk
+        );
     }
 }
